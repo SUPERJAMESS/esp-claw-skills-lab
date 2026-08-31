@@ -12,6 +12,24 @@ local lvgl = require("lvgl")
 local system = require("system")
 local logic = require("whack_logic")
 
+-- WASM lvgl userdata has no __newindex (obj._role) and some builds
+-- fail method lookup; never let that kill the skill.
+local obj_extra = {}
+local function safe_set_text(obj, text)
+    if obj == nil then return end
+    pcall(function() obj:set_text(text) end)
+end
+local function safe_set_style(obj, opts)
+    if obj == nil then return end
+    pcall(function() obj:set_style(opts) end)
+end
+local function safe_role(obj, role)
+    if obj == nil then return end
+    pcall(function() obj._role = role end)
+    obj_extra[obj] = obj_extra[obj] or {}
+    obj_extra[obj].role = role
+end
+
 local COLORS = {
     screen_bg = "#E4EFDE",
     play_bg   = "#E3F3D9",
@@ -323,15 +341,23 @@ local function info_box(parent, x, y, w, h, title, value)
         return hud_label(title_h, h - title_h, value, COLORS.text)
     end
     local val = hud_label(0, h, title .. "  " .. value, COLORS.text)
-    val._title = title
+    pcall(function() val._title = title end)
+    obj_extra[val] = obj_extra[val] or {}
+    obj_extra[val].title = title
     return val
 end
 
 local function set_info(label, value)
-    if label._title then
-        label:set_text(label._title .. "  " .. tostring(value))
+    local meta = obj_extra[label]
+    local title = meta and meta.title or nil
+    if title == nil then
+        local ok, t = pcall(function() return label._title end)
+        if ok then title = t end
+    end
+    if title then
+        safe_set_text(label, title .. "  " .. tostring(value))
     else
-        label:set_text(tostring(value))
+        safe_set_text(label, tostring(value))
     end
 end
 
@@ -420,23 +446,25 @@ if is_land then
     label_time  = info_box(hud, hx, y, hw, hs[3], "TIME", "30s")
     y = y + hs[3] + g
     btn_rst = mk("button", hud, {
+        text = "",
         x = hx, y = y, w = hw, h = hs[4],
         bg_color = COLORS.rst_bg, radius = RADIUS,
         border_color = COLORS.border, border_width = 1, pad = 0,
     })
-    btn_rst:set_text("")
-    btn_rst._role = "rst"
-    btn_rst:set_style({ text_color = COLORS.text })
+    safe_set_text(btn_rst, "")
+    safe_role(btn_rst, "rst")
+    safe_set_style(btn_rst, { text_color = COLORS.text })
     rst_bw, rst_bh = hw, hs[4]
     y = y + hs[4] + g
     btn_exit = mk("button", hud, {
+        text = "",
         x = hx, y = y, w = hw, h = hs[5],
         bg_color = COLORS.rst_bg, radius = RADIUS,
         border_color = COLORS.border, border_width = 1, pad = 0,
     })
-    btn_exit:set_text("")
-    btn_exit._role = "exit"
-    btn_exit:set_style({ text_color = COLORS.text })
+    safe_set_text(btn_exit, "")
+    safe_role(btn_exit, "exit")
+    safe_set_style(btn_exit, { text_color = COLORS.text })
     exit_bw, exit_bh = hw, hs[5]
     y = y + hs[5] + g
     local st_h = hud_h - y
@@ -479,25 +507,27 @@ else
     local rst_w = math.floor((remain - g) / 2)
     if rst_w < 1 then rst_w = 1 end
     btn_rst = mk("button", hud, {
+        text = "",
         x = x, y = 0, w = rst_w, h = hud_h,
         bg_color = COLORS.rst_bg, radius = RADIUS,
         border_color = COLORS.border, border_width = 1, pad = 0,
     })
-    btn_rst:set_text("")
-    btn_rst._role = "rst"
-    btn_rst:set_style({ text_color = COLORS.text })
+    safe_set_text(btn_rst, "")
+    safe_role(btn_rst, "rst")
+    safe_set_style(btn_rst, { text_color = COLORS.text })
     rst_bw, rst_bh = rst_w, hud_h
     x = x + rst_w + g
     local ex_w = hud_right - x
     if ex_w < 1 then ex_w = 1 end
     btn_exit = mk("button", hud, {
+        text = "",
         x = x, y = 0, w = ex_w, h = hud_h,
         bg_color = COLORS.rst_bg, radius = RADIUS,
         border_color = COLORS.border, border_width = 1, pad = 0,
     })
-    btn_exit:set_text("")
-    btn_exit._role = "exit"
-    btn_exit:set_style({ text_color = COLORS.text })
+    safe_set_text(btn_exit, "")
+    safe_role(btn_exit, "exit")
+    safe_set_style(btn_exit, { text_color = COLORS.text })
     exit_bw, exit_bh = ex_w, hud_h
 
     if status_h > 0 then
@@ -620,7 +650,7 @@ local function paint_color(slot, kind)
         border_color = COLORS.border, border_width = 2,
         text_color = fg,
     })
-    slot.btn:set_text(text)
+    safe_set_text(slot.btn, text)
 end
 
 local function load_blob(name)
@@ -635,7 +665,8 @@ end
 local function load_sprites()
     local mole = parse_rgb565(load_blob("mole_sm.rgb565"))
     local bomb = parse_rgb565(load_blob("bomb_sm.rgb565"))
-    return mole, bomb
+    local hole_art = parse_rgb565(load_blob("hole_sm.rgb565"))
+    return mole, bomb, hole_art
 end
 
 local cells = {}
@@ -731,14 +762,43 @@ end
 
 local ovals = {}
 do
-    local mole, bomb = load_sprites()
+    local mole, bomb, hole_art = load_sprites()
     if mole and bomb then
         local ow, oh = pick_overlay_size()
         local om = scale_nn(mole, ow, oh)
         local ob = scale_nn(bomb, ow, oh)
+        local ohole = nil
+        if hole_art then
+            ohole = scale_nn(hole_art, ow, oh)
+        end
         local need = ow * oh * 2
         if type(om) == "string" and type(ob) == "string"
             and #om == need and #ob == need then
+            -- Hole canvases first, overlay last so the mole sits on top.
+            if type(ohole) == "string" and #ohole == need then
+                for i = 0, logic.HOLE_COUNT - 1 do
+                    local hx, hy = cell_canvas_xy(cells[i], ow, oh)
+                    local okh, hv = pcall(function()
+                        return lvgl.canvas(play, {
+                            x = hx, y = hy, w = ow, h = oh,
+                            color_format = "rgb565",
+                            bg_color = COLORS.play_bg,
+                        })
+                    end)
+                    if okh and hv ~= nil then
+                        lock_obj(hv)
+                        local okd = pcall(function()
+                            hv:set_rgb565_data(ohole, "le")
+                        end)
+                        if okd then
+                            ovals[i] = hv
+                            bind_hit(hv, i)
+                        else
+                            pcall(function() hv:delete() end)
+                        end
+                    end
+                end
+            end
             local ox, oy = cell_canvas_xy(cells[0], ow, oh)
             local ok, cv = pcall(function()
                 return lvgl.canvas(play, {
@@ -754,6 +814,7 @@ do
                 end)
                 if okd then
                     hide_cv(cv)
+                    pcall(function() cv:set_pos(-ow, -oh) end)
                     overlay = cv
                     overlay_w, overlay_h = ow, oh
                     overlay_mole, overlay_bomb = om, ob
@@ -770,14 +831,16 @@ if overlay then
     local oval_r = math.floor(overlay_h / 2)
     if oval_r < 1 then oval_r = 1 end
     for i = 0, logic.HOLE_COUNT - 1 do
-        local ox, oy = cell_canvas_xy(cells[i], overlay_w, overlay_h)
-        local ov = mk("container", play, {
-            x = ox, y = oy, w = overlay_w, h = overlay_h,
-            bg_color = COLORS.empty_bg, radius = oval_r,
-            border_width = 0, pad = 0,
-        })
-        bind_hit(ov, i)
-        ovals[i] = ov
+        if ovals[i] == nil then
+            local ox, oy = cell_canvas_xy(cells[i], overlay_w, overlay_h)
+            local ov = mk("container", play, {
+                x = ox, y = oy, w = overlay_w, h = overlay_h,
+                bg_color = COLORS.empty_bg, radius = oval_r,
+                border_width = 0, pad = 0,
+            })
+            bind_hit(ov, i)
+            ovals[i] = ov
+        end
     end
 end
 
@@ -790,7 +853,7 @@ for i = 0, logic.HOLE_COUNT - 1 do
             bg_color = COLORS.play_bg, radius = 0,
             border_width = 0, pad = 0, bg_opa = 1,
         })
-        btn:set_text("")
+        safe_set_text(btn, "")
         btn:set_style({
             bg_color = COLORS.play_bg, bg_opa = 1, radius = 0,
             border_width = 0,
@@ -802,7 +865,7 @@ for i = 0, logic.HOLE_COUNT - 1 do
             bg_color = COLORS.empty_bg, radius = math.floor(hole / 2),
             border_color = COLORS.border, border_width = 2, pad = 0,
         })
-        btn:set_text("")
+        safe_set_text(btn, "")
         painted[i] = nil
     end
     bind_hit(btn, i)
@@ -945,10 +1008,10 @@ local function refresh()
     if st ~= last_state then
         last_state = st
         if st == logic.STATE_FINISHED then
-            label_status:set_text("DONE")
+            safe_set_text(label_status, "DONE")
             label_status:set_style({ text_color = COLORS.done })
         else
-            label_status:set_text("TAP MOLE")
+            safe_set_text(label_status, "TAP MOLE")
             label_status:set_style({ text_color = COLORS.text })
         end
         center_text(label_status)
@@ -958,20 +1021,46 @@ local function refresh()
     end
 end
 
+local function wall_ms()
+    local t = math.floor(tonumber(system.millis()) or 0)
+    if t > 0 then return t end
+    if os and os.clock then
+        return math.floor(os.clock() * 1000)
+    end
+    return 0
+end
+
+local function wait_frame()
+    -- delay.delay_ms may block forever if the sim never calls lv_tick_inc.
+    local t = math.floor(tonumber(system.millis()) or 0)
+    if t > 0 then
+        pcall(function() delay.delay_ms(16) end)
+        return
+    end
+    if os and os.clock then
+        local t0 = os.clock()
+        while os.clock() - t0 < 0.016 do
+            lvgl.process_events(0)
+        end
+        return
+    end
+    lvgl.process_events(0)
+end
+
 scr:load()
 logic.start(game)
 refresh()
 
-local last_ms = system.millis()
+local last_ms = wall_ms()
 while running do
     lvgl.process_events(0)
-    local now_ms = system.millis()
+    local now_ms = wall_ms()
     local dt = math.floor(now_ms - last_ms)
-    if dt < 0 or dt > 1000 then dt = 16 end
+    if dt < 1 or dt > 1000 then dt = 16 end
     last_ms = now_ms
     logic.update(game, dt)
     refresh()
-    delay.delay_ms(16)
+    wait_frame()
 end
 pcall(function()
     if lvgl.deinit then lvgl.deinit() end

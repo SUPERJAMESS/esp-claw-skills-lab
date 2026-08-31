@@ -24,6 +24,7 @@
       "scripts/whack_logic.lua",
       "assets/mole_sm.rgb565",
       "assets/bomb_sm.rgb565",
+      "assets/hole_sm.rgb565",
       "assets/rst_sm.rgb565",
       "assets/exit_sm.rgb565"
     ]
